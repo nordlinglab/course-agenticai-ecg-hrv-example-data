@@ -261,4 +261,4 @@ WESAD is available for **non-commercial research only**:
 
 ## References
 
-1. Schmidt, P., Reiss, A., Duerichen, R., Marberger, C., & Van Laerhoven, K. (2018). Introducing WESAD, a Multimodal Dataset for Wearable Stress and Affect Detection. *ICMI 2018*. DOI: 10.1145/3242969.3242985
+1. Schmidt P, Reiss A, Duerichen R, Marberger C, Van Laerhoven K (2018). Introducing WESAD, a Multimodal Dataset for Wearable Stress and Affect Detection. *ICMI '18: Proceedings of the 20th ACM International Conference on Multimodal interaction*. DOI: 10.1145/3242969.3242985
