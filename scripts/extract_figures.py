@@ -1,305 +1,291 @@
 #!/usr/bin/env python3
-"""
-Extract figures from Schmidt2018_WESAD.pdf
+# Copyright 2026 Torbjörn E. M. Nordling
+# SPDX-License-Identifier: Apache-2.0
+"""Extract figures/images from PDF files using PyMuPDF.
 
-This script tries multiple methods to extract figures from the PDF:
-1. PyMuPDF (fitz) - Best for extracting embedded images in original format
-2. pdfplumber - Alternative image extraction
-3. PyPDF2 - Basic image metadata extraction
-
-Based on the WESAD paper, there are 2 figures:
-- Figure 1: Placement of RespiBAN and sensors (page 4)
-- Figure 2: Study protocol diagram (page 5)
-
-Usage:
-    python extract_figures.py
-
-Output:
-    figures/Schmidt2018_WESAD_Fig1_RespiBAN_sensor_placement.png
-    figures/Schmidt2018_WESAD_Fig2_study_protocol_versions.png
+Extracts embedded images from a single PDF or all PDFs in a folder,
+saving them in their original format with consistent naming.
 """
 
+from __future__ import annotations
+
+import argparse
 import sys
 from pathlib import Path
 
-# Setup paths
-script_dir = Path(__file__).parent
-data_group_dir = script_dir.parent  # data-group/
-pdf_path = data_group_dir / "docs" / "Schmidt2018_WESAD.pdf"
-output_dir = data_group_dir / "figures"
-output_dir.mkdir(exist_ok=True)
-
-# Figure naming based on WESAD paper content
-FIGURE_INFO = {
-    # (page_number, figure_number, description)
-    # Based on manual review of the paper
-}
-
-print("=" * 60)
-print("PDF FIGURE EXTRACTION - Schmidt2018_WESAD.pdf")
-print("=" * 60)
-print(f"\nPDF path: {pdf_path}")
-print(f"Output dir: {output_dir}")
-print(f"PDF exists: {pdf_path.exists()}")
-
-if not pdf_path.exists():
-    print("\nERROR: PDF file not found!")
-    sys.exit(1)
-
-extracted_images = []
-
-# =============================================================================
-# Method 1: PyMuPDF (fitz) - Best for embedded image extraction
-# =============================================================================
-def extract_with_pymupdf():
-    """Extract images using PyMuPDF (best quality, preserves original format)."""
-    try:
-        import fitz  # PyMuPDF
-        print("\n" + "-" * 60)
-        print("Method 1: PyMuPDF (fitz)")
-        print("-" * 60)
-
-        doc = fitz.open(pdf_path)
-        images = []
-
-        for page_num in range(len(doc)):
-            page = doc[page_num]
-            image_list = page.get_images(full=True)
-
-            print(f"Page {page_num + 1}: {len(image_list)} embedded images")
-
-            for img_idx, img in enumerate(image_list):
-                xref = img[0]  # Image reference number
-                base_image = doc.extract_image(xref)
-
-                image_bytes = base_image["image"]
-                image_ext = base_image["ext"]
-                width = base_image.get("width", 0)
-                height = base_image.get("height", 0)
-                colorspace = base_image.get("colorspace", "unknown")
-
-                images.append({
-                    'page': page_num + 1,
-                    'index': img_idx + 1,
-                    'xref': xref,
-                    'bytes': image_bytes,
-                    'ext': image_ext,
-                    'width': width,
-                    'height': height,
-                    'colorspace': colorspace,
-                    'size': len(image_bytes)
-                })
-
-                print(f"  Image {img_idx + 1}: {width}x{height} {image_ext} "
-                      f"({len(image_bytes):,} bytes) - {colorspace}")
-
-        doc.close()
-        return images
-
-    except ImportError:
-        print("PyMuPDF (fitz) not installed. Install with: pip install PyMuPDF")
-        return None
-    except Exception as e:
-        print(f"PyMuPDF error: {e}")
-        return None
+__version__ = "1.0.0"
 
 
-# =============================================================================
-# Method 2: pdfplumber - Alternative extraction
-# =============================================================================
-def extract_with_pdfplumber():
-    """Extract images using pdfplumber."""
-    try:
-        import pdfplumber
-        from PIL import Image
-        import io
+def extract_images(
+    pdf_path: Path,
+    *,
+    min_bytes: int = 5000,
+    min_width: int = 100,
+    min_height: int = 100,
+) -> list[dict]:
+    """Extract images from a PDF, filtering by size thresholds.
 
-        print("\n" + "-" * 60)
-        print("Method 2: pdfplumber")
-        print("-" * 60)
+    Returns a list of dicts with keys: xref, bytes, ext, width, height, page.
+    Deduplicates by xref so the same embedded image is only returned once.
+    """
+    import fitz  # PyMuPDF
 
-        images = []
+    doc = fitz.open(pdf_path)
+    seen_xrefs: set[int] = set()
+    images: list[dict] = []
 
-        with pdfplumber.open(pdf_path) as pdf:
-            for page_num, page in enumerate(pdf.pages, 1):
-                page_images = page.images
+    for page_num in range(len(doc)):
+        page = doc[page_num]
+        for img in page.get_images(full=True):
+            xref = img[0]
+            if xref in seen_xrefs:
+                continue
+            seen_xrefs.add(xref)
 
-                print(f"Page {page_num}: {len(page_images)} images detected")
+            base_image = doc.extract_image(xref)
+            image_bytes = base_image["image"]
+            width = base_image.get("width", 0)
+            height = base_image.get("height", 0)
 
-                for i, img_info in enumerate(page_images):
-                    # pdfplumber provides bounding box info
-                    x0, y0, x1, y1 = img_info.get('x0', 0), img_info.get('top', 0), \
-                                     img_info.get('x1', 0), img_info.get('bottom', 0)
-                    width = x1 - x0
-                    height = y1 - y0
-
-                    print(f"  Image {i + 1}: bbox ({x0:.0f}, {y0:.0f}) - "
-                          f"({x1:.0f}, {y1:.0f}), size: {width:.0f}x{height:.0f}")
-
-                    images.append({
-                        'page': page_num,
-                        'index': i + 1,
-                        'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1,
-                        'width': width,
-                        'height': height
-                    })
-
-        return images
-
-    except ImportError:
-        print("pdfplumber not installed. Install with: pip install pdfplumber")
-        return None
-    except Exception as e:
-        print(f"pdfplumber error: {e}")
-        return None
-
-
-# =============================================================================
-# Method 3: PyPDF2 - Basic extraction
-# =============================================================================
-def extract_with_pypdf2():
-    """Extract images using PyPDF2."""
-    try:
-        from PyPDF2 import PdfReader
-
-        print("\n" + "-" * 60)
-        print("Method 3: PyPDF2")
-        print("-" * 60)
-
-        reader = PdfReader(pdf_path)
-        images = []
-
-        for page_num, page in enumerate(reader.pages, 1):
-            resources = page.get('/Resources', {})
-            if resources is None:
+            if len(image_bytes) < min_bytes:
+                continue
+            if width < min_width or height < min_height:
                 continue
 
-            xobjects = resources.get('/XObject', {})
-            if xobjects is None:
-                continue
+            images.append(
+                {
+                    "xref": xref,
+                    "bytes": image_bytes,
+                    "ext": base_image["ext"],
+                    "width": width,
+                    "height": height,
+                    "page": page_num + 1,
+                }
+            )
 
-            try:
-                xobjects = xobjects.get_object()
-            except:
-                continue
-
-            img_count = 0
-            for obj_name in xobjects:
-                try:
-                    obj = xobjects[obj_name]
-                    if obj.get('/Subtype') == '/Image':
-                        img_count += 1
-                        width = obj.get('/Width', 0)
-                        height = obj.get('/Height', 0)
-                        filter_type = obj.get('/Filter', 'unknown')
-                        color_space = obj.get('/ColorSpace', 'unknown')
-
-                        # Try to get raw image data
-                        try:
-                            data = obj.get_data()
-                            size = len(data) if data else 0
-                        except:
-                            size = 0
-
-                        images.append({
-                            'page': page_num,
-                            'name': str(obj_name),
-                            'width': width,
-                            'height': height,
-                            'filter': str(filter_type),
-                            'colorspace': str(color_space),
-                            'size': size
-                        })
-
-                        print(f"Page {page_num}: {obj_name} - {width}x{height}, "
-                              f"Filter: {filter_type}")
-                except Exception as e:
-                    continue
-
-        return images
-
-    except ImportError:
-        print("PyPDF2 not installed. Install with: pip install PyPDF2")
-        return None
-    except Exception as e:
-        print(f"PyPDF2 error: {e}")
-        return None
+    doc.close()
+    return images
 
 
-# =============================================================================
-# Save extracted images with proper naming
-# =============================================================================
-def save_images(images, method_name):
-    """Save extracted images with descriptive names."""
+def save_images(
+    images: list[dict],
+    pdf_path: Path,
+    output_dir: Path,
+    *,
+    quiet: bool = False,
+) -> list[Path]:
+    """Save extracted images to disk.
+
+    Files are named {pdf_stem}-figure{N}.{ext} where N is 1-based.
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stem = pdf_path.stem
+    saved: list[Path] = []
+
+    for i, img in enumerate(images, 1):
+        filename = f"{stem}-figure{i}.{img['ext']}"
+        filepath = output_dir / filename
+        filepath.write_bytes(img["bytes"])
+        saved.append(filepath)
+        if not quiet:
+            print(
+                f"  {filename}  (page {img['page']}, "
+                f"{img['width']}x{img['height']}, "
+                f"{len(img['bytes']):,} bytes)"
+            )
+
+    return saved
+
+
+def process_single_pdf(
+    pdf_path: Path,
+    output: Path | None,
+    *,
+    min_bytes: int = 5000,
+    min_width: int = 100,
+    min_height: int = 100,
+    quiet: bool = False,
+) -> list[Path]:
+    """Extract and save figures from a single PDF."""
+    if not quiet:
+        print(f"Extracting figures from: {pdf_path.name}")
+
+    images = extract_images(
+        pdf_path,
+        min_bytes=min_bytes,
+        min_width=min_width,
+        min_height=min_height,
+    )
+
     if not images:
+        if not quiet:
+            print("  No figures found.")
         return []
 
-    saved_files = []
+    output_dir = output if output else pdf_path.parent
+    saved = save_images(images, pdf_path, output_dir, quiet=quiet)
 
-    # Filter to only significant images (>1000 bytes, reasonable dimensions)
-    significant_images = []
-    for img in images:
-        if 'bytes' in img:  # PyMuPDF format
-            # Filter out tiny images (icons, etc.)
-            if img['size'] > 5000 and img['width'] > 100 and img['height'] > 100:
-                significant_images.append(img)
+    if not quiet:
+        print(f"  {len(saved)} figure(s) extracted.")
 
-    print(f"\nFiltering: {len(images)} total → {len(significant_images)} significant images")
-
-    # Name images based on order (figures appear in paper order)
-    figure_names = {
-        1: "Fig1_RespiBAN_sensor_placement",
-        2: "Fig2_study_protocol_versions",
-    }
-
-    for i, img in enumerate(significant_images, 1):
-        if 'bytes' in img:
-            fig_name = figure_names.get(i, f"image_{i:02d}")
-            filename = f"Schmidt2018_WESAD_{fig_name}.{img['ext']}"
-            filepath = output_dir / filename
-
-            with open(filepath, 'wb') as f:
-                f.write(img['bytes'])
-
-            saved_files.append(filepath)
-            print(f"Saved: {filename} ({img['width']}x{img['height']}, "
-                  f"{img['size']:,} bytes)")
-
-    return saved_files
+    return saved
 
 
-# =============================================================================
-# Main execution
-# =============================================================================
+def process_folder(
+    folder_path: Path,
+    output: Path | None,
+    *,
+    min_bytes: int = 5000,
+    min_width: int = 100,
+    min_height: int = 100,
+    min_figures: int = 1,
+    quiet: bool = False,
+) -> dict[Path, list[Path]]:
+    """Extract figures from all PDFs in a folder."""
+    pdfs = sorted(folder_path.glob("*.pdf"))
+    if not pdfs:
+        if not quiet:
+            print(f"No PDF files found in {folder_path}")
+        return {}
+
+    if not quiet:
+        print(f"Found {len(pdfs)} PDF(s) in {folder_path}\n")
+
+    output_dir = output if output else folder_path
+    results: dict[Path, list[Path]] = {}
+
+    for pdf_path in pdfs:
+        images = extract_images(
+            pdf_path,
+            min_bytes=min_bytes,
+            min_width=min_width,
+            min_height=min_height,
+        )
+
+        if len(images) < min_figures:
+            if not quiet:
+                print(
+                    f"Skipping {pdf_path.name}: "
+                    f"{len(images)} figure(s) < min_figures={min_figures}"
+                )
+            continue
+
+        if not quiet:
+            print(f"{pdf_path.name}: {len(images)} figure(s)")
+
+        saved = save_images(images, pdf_path, output_dir, quiet=quiet)
+        results[pdf_path] = saved
+        if not quiet:
+            print()
+
+    return results
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Extract figures/images from PDF files using PyMuPDF.",
+    )
+    parser.add_argument(
+        "input",
+        type=Path,
+        help="PDF file or folder of PDFs",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Output folder (default: alongside input)",
+    )
+    parser.add_argument(
+        "--min-bytes",
+        type=int,
+        default=5000,
+        metavar="N",
+        help="Min image size in bytes (default: 5000)",
+    )
+    parser.add_argument(
+        "--min-width",
+        type=int,
+        default=100,
+        metavar="N",
+        help="Min image width in px (default: 100)",
+    )
+    parser.add_argument(
+        "--min-height",
+        type=int,
+        default=100,
+        metavar="N",
+        help="Min image height in px (default: 100)",
+    )
+    parser.add_argument(
+        "--min-figures",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Folder mode: skip PDFs with fewer than N figures (default: 1)",
+    )
+    parser.add_argument(
+        "-q",
+        "--quiet",
+        action="store_true",
+        help="Suppress progress output",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+    )
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
+    args = parser.parse_args()
+
+    input_path: Path = args.input.resolve()
+
+    if not input_path.exists():
+        print(f"Error: {input_path} does not exist.", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        import fitz  # noqa: F401
+    except ImportError:
+        print(
+            "Error: PyMuPDF is required. Install with: pip install PyMuPDF",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    if input_path.is_file():
+        saved = process_single_pdf(
+            input_path,
+            args.output,
+            min_bytes=args.min_bytes,
+            min_width=args.min_width,
+            min_height=args.min_height,
+            quiet=args.quiet,
+        )
+        if not saved:
+            sys.exit(1)
+    elif input_path.is_dir():
+        results = process_folder(
+            input_path,
+            args.output,
+            min_bytes=args.min_bytes,
+            min_width=args.min_width,
+            min_height=args.min_height,
+            min_figures=args.min_figures,
+            quiet=args.quiet,
+        )
+        if not results:
+            sys.exit(1)
+    else:
+        print(f"Error: {input_path} is not a file or directory.", file=sys.stderr)
+        sys.exit(1)
+
+
 if __name__ == "__main__":
-    # Try PyMuPDF first (best quality)
-    images = extract_with_pymupdf()
-
-    if images:
-        saved = save_images(images, "PyMuPDF")
-        if saved:
-            print(f"\n{'=' * 60}")
-            print(f"SUCCESS: Extracted {len(saved)} figures using PyMuPDF")
-            print(f"{'=' * 60}")
-            print(f"\nOutput directory: {output_dir}")
-            for f in saved:
-                print(f"  - {f.name}")
-            sys.exit(0)
-
-    # Fallback to pdfplumber
-    pdfplumber_images = extract_with_pdfplumber()
-
-    # Fallback to PyPDF2
-    pypdf2_images = extract_with_pypdf2()
-
-    print(f"\n{'=' * 60}")
-    print("SUMMARY")
-    print(f"{'=' * 60}")
-    print("\nRecommended approach if automatic extraction failed:")
-    print("1. Install PyMuPDF: pip install PyMuPDF")
-    print("2. Re-run this script")
-    print("\nAlternative: Use command-line tools:")
-    print("  brew install poppler  # macOS")
-    print("  pdfimages -all Schmidt2018_WESAD.pdf figures/img")
-    print("\nManual approach:")
-    print("  Open PDF in Preview/Acrobat, select figure, copy, paste to image editor")
+    main()
